@@ -10,7 +10,7 @@ on:
 env:
   HF_DATASET: abigailhaddad/eeoc-appellate-decisions
 permissions:
-  contents: read
+  contents: write  # the keepalive commit below
   issues: write
 concurrency:
   group: daily-update
@@ -42,6 +42,19 @@ jobs:
           uv run --no-project --with anthropic --with pandas --with pyarrow --with huggingface_hub \
             python -I extraction/update_extracted.py work_extract "$HF_DATASET" 2>&1 | tee -a update.log
           exit ${PIPESTATUS[0]}
+      # GitHub disables scheduled workflows in a public repo after 60 days with no commits, and nothing else
+      # here commits to this repo (the data goes to Hugging Face). Same step as nlrb-decisions.
+      - name: Keepalive commit
+        if: ${{ always() }}
+        run: |
+          age=$(( ( $(date +%s) - $(git log -1 --format=%ct) ) / 86400 ))
+          echo "newest commit is $age days old"
+          if [ "$age" -ge 45 ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit --allow-empty -m "Keepalive: no commits in $age days"
+            git push
+          fi
       - name: Open issue on failure
         if: failure()
         env:
