@@ -21,19 +21,27 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 from collections import defaultdict
 
 os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
 
 import pyarrow.parquet as pq
-from huggingface_hub import HfApi, HfFileSystem
+from huggingface_hub import HfApi, hf_hub_download
+from huggingface_hub.errors import EntryNotFoundError
 
 STATE_PATH_IN_REPO = "state/uploaded.jsonl"
 
 
-def reconcile(state_dir, repo_id, shards="2", listing=None, api=None, fs=None):
-    api, fs = api or HfApi(), fs or HfFileSystem()
+def reconcile(state_dir, repo_id, shards="2", listing=None, api=None, download=None):
+    """`download(path_in_repo, local_dir)` returns the path of a whole-file copy of one Hub file; it raises
+    EntryNotFoundError for a file the repo lacks. The default is hf_hub_download. Files are read from the local
+    copy, never over HfFileSystem (which sends a request per footer, row group and column and counts against
+    the account's Hugging Face rate limit)."""
+    api = api or HfApi()
+    download = download or (lambda path, local_dir: hf_hub_download(repo_id, path, repo_type="dataset", local_dir=local_dir))
     failures, notes = [], []
     state_path = os.path.join(state_dir, "uploaded.jsonl")
     raw = open(state_path, "rb").read()
@@ -63,18 +71,28 @@ def reconcile(state_dir, repo_id, shards="2", listing=None, api=None, fs=None):
     else:
         check = [int(s) for s in shards.split(",")]
     for s in check:
-        path = f"datasets/{repo_id}/data/files-{s:05d}.parquet"
-        with fs.open(path, "rb") as fh:
-            t = pq.read_table(fh, columns=["url", "http_status", "sha256"]).to_pylist()
+        # one whole-file download per shard, deleted once read (--shards all would otherwise hold the dataset on disk)
+        dl = tempfile.mkdtemp(prefix="reconcile_")
+        try:
+            local_shard = download(f"data/files-{s:05d}.parquet", dl)
+            t = pq.read_table(local_shard, columns=["url", "http_status", "sha256"]).to_pylist()
+        finally:
+            shutil.rmtree(dl, ignore_errors=True)
         want = [{"url": d["url"], "http_status": d["http_status"], "sha256": d["sha256"]} for d in by_shard[s]]
         if t != want:
             n_diff = sum(1 for x, y in zip(t, want) if x != y)
             failures.append(f"shard {s}: Hub has {len(t)} rows, state {len(want)}; {n_diff} rows differ")
     notes.append(f"row-checked shards: {len(check)} ({check[0] if check else '-'}..{check[-1] if check else '-'})")
 
-    if api.file_exists(repo_id, STATE_PATH_IN_REPO, repo_type="dataset"):
-        with fs.open(f"datasets/{repo_id}/{STATE_PATH_IN_REPO}", "rb") as fh:
-            hub_state = fh.read()
+    dl = tempfile.mkdtemp(prefix="reconcile_")
+    try:
+        try:
+            hub_state = open(download(STATE_PATH_IN_REPO, dl), "rb").read()
+        except EntryNotFoundError:
+            hub_state = None
+    finally:
+        shutil.rmtree(dl, ignore_errors=True)
+    if hub_state is not None:
         if hashlib.sha256(hub_state).digest() != hashlib.sha256(raw).digest():
             failures.append(f"{STATE_PATH_IN_REPO} on the Hub ({len(hub_state):,} bytes) differs from local ({len(raw):,} bytes)")
         else:
