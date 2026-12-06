@@ -47,17 +47,16 @@ jobs:
             sleep 60
           done
           exit 1
-      - name: Open issue on failure
-        if: failure()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          tail -30 recrawl.log > tail.txt || echo "no log" > tail.txt
-          gh issue create --repo ${{ github.repository }} --title "Monthly recrawl needs a look ($(date -u +%F))" \
-            --body "Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
-          Exit code 2: stopped on an error, progress kept, rerun to continue. Exit code 3: finished, with URLs in the index that aren't in the listing; see state/recrawl_report.json on the Hub.
-
-          \`\`\`
-          $(cat tail.txt)
-          \`\`\`"
+  # A separate job so it also fires when the recrawl job times out (cancelled), which a failure() step never sees.
+  # The step log is in the run linked from the issue.
+  notify:
+    needs: recrawl
+    if: always()
+    uses: abigailhaddad/topic-mail/.github/workflows/notify.yml@15335284bae4b61bf3212f8d4fb349de39259eed
+    permissions:
+      issues: write
+    with:
+      result: ${{ needs.recrawl.result }}
+      title: Monthly recrawl needs a look
+      body_suffix: " - Exit code 2: stopped on an error, progress kept, rerun to continue. Exit code 3: finished, with URLs in the index that aren't in the listing; see state/recrawl_report.json on the Hub."
