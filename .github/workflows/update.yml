@@ -55,17 +55,16 @@ jobs:
             git commit --allow-empty -m "Keepalive: no commits in $age days"
             git push
           fi
-      - name: Open issue on failure
-        if: failure()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          tail -40 update.log > tail.txt || echo "no log" > tail.txt
-          gh issue create --title "Daily EEOC update failed ($(date -u +%F))" \
-            --body "Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
-          Exit codes: 2 stopped before finishing (fetch error, challenge page, too many new rows, window could not reach the frontier); 3 finished but the index and the site's total disagree (run a full recrawl); 1 reconcile failed. From the extract step: 2 stopped by a limit; 1 some files got no result and will be retried tomorrow.
-
-          \`\`\`
-          $(cat tail.txt)
-          \`\`\`"
+  # A separate job so it also fires when the update job times out (cancelled), which a failure() step never sees.
+  # The step log is in the run linked from the issue.
+  notify:
+    needs: update
+    if: always()
+    uses: abigailhaddad/topic-mail/.github/workflows/notify.yml@15335284bae4b61bf3212f8d4fb349de39259eed
+    permissions:
+      issues: write
+    with:
+      result: ${{ needs.update.result }}
+      title: Daily EEOC update failed
+      body_suffix: " - Exit codes of scripts/update.py: 2 stopped before finishing (fetch error, challenge page, too many new rows, window could not reach the frontier); 3 finished but the index and the site's total disagree (run a full recrawl); 1 reconcile failed. Of the extract step: 2 stopped by a limit; 1 some files got no result and will be retried tomorrow."
