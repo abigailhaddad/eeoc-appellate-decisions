@@ -47,10 +47,24 @@ FRONTIER_PAGES = 5
 FIRST_CRAWL_DATE = "2026-11-01"  # first_seen for rows from the original full crawl
 
 
-def plan(index, window_rows, total):
+REMOVED_PATH = os.path.join(os.path.dirname(HERE), "known_removed.json")
+
+
+def load_removed(path=REMOVED_PATH):
+    """URLs EEOC took off its listing that we checked (404) and keep on purpose: {url: {...}}.
+    The index and the dataset keep them; only the total check below subtracts their rows."""
+    if not os.path.exists(path):
+        return {}
+    with open(path) as f:
+        return {e["url"]: e for e in json.load(f)}
+
+
+def plan(index, window_rows, total, removed=()):
     """Pure: given the index DataFrame, the parsed window rows and the site's total,
     return (new_rows, report). new_rows keeps every window row whose URL is new,
-    including repeats of the same new URL (the index has one row per listed link)."""
+    including repeats of the same new URL (the index has one row per listed link).
+    `removed` are URLs known to be off the site: their index rows are not expected in the
+    site's total, unless the URL shows up in the window again (then it is listed after all)."""
     known = set(index["url"])
     new = [r for r in window_rows if r["url"] not in known]
     pages = sorted({r["page"] for r in window_rows})
@@ -66,7 +80,11 @@ def plan(index, window_rows, total):
         "index_rows_before": len(index),
         "index_rows_after": len(index) + len(new),
     }
-    report["total_matches"] = report["index_rows_after"] == total
+    seen = {r["url"] for r in window_rows}
+    gone = [u for u in removed if u not in seen]
+    gone_rows = int(index["url"].isin(gone).sum())
+    report["known_removed_rows"] = gone_rows
+    report["total_matches"] = report["index_rows_after"] - gone_rows == total
     return new, report
 
 
@@ -130,7 +148,7 @@ def main():
             print(f"STOPPING: {e}", flush=True)
             return 2
         rows, *_ = parse_listing.parse_dir(pages_dir)
-        new, report = plan(index, rows, meta["total"])
+        new, report = plan(index, rows, meta["total"], load_removed())
         print(json.dumps(report), flush=True)
         if report["new_in_first_pages"] == 0 or meta["pages"][0] == 0:
             break
@@ -199,7 +217,7 @@ def main():
         print("STOPPING: the file fetch stopped early (see above)")
         return 2
     if not report["total_matches"]:
-        print(f"TOTAL MISMATCH: index has {report['index_rows_after']:,} rows, site says {report['site_total']:,}. "
+        print(f"TOTAL MISMATCH: index has {report['index_rows_after']:,} rows ({report['known_removed_rows']:,} of them known to be removed from the site), site says {report['site_total']:,}. "
               "Something was inserted before the window or removed; start the monthly-recrawl workflow with force.")
         return 3
     print("OK")

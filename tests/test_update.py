@@ -55,6 +55,28 @@ def test_plan_repeated_new_url_keeps_both_rows():
     assert rep["new_rows"] == 2 and rep["new_urls"] == 1 and rep["total_matches"]
 
 
+def test_plan_subtracts_known_removed_rows_from_the_total():
+    # Dec 18, 2026: EEOC dropped one file; the index keeps it, so index rows = site total + 1
+    idx = index_of(["a", "b", "gone"])
+    rows = [row(10, 0, "a"), row(10, 1, "b")]
+    _, rep = update.plan(idx, rows, total=2)
+    assert not rep["total_matches"]                                    # unknown removal still fails the check
+    _, rep = update.plan(idx, rows, total=2, removed={"gone": {}})
+    assert rep["total_matches"] and rep["known_removed_rows"] == 1
+
+
+def test_plan_does_not_subtract_a_known_removed_url_that_is_listed_again():
+    idx = index_of(["a", "gone"])
+    rows = [row(10, 0, "a"), row(10, 1, "gone")]
+    _, rep = update.plan(idx, rows, total=2, removed={"gone": {}})
+    assert rep["total_matches"] and rep["known_removed_rows"] == 0
+
+
+def test_the_committed_removed_list_is_valid():
+    removed = update.load_removed()
+    assert removed and all(u.startswith("https://www.eeoc.gov/") and e["status"] == 404 for u, e in removed.items())
+
+
 def page_html(first, last, total, n_rows):
     items = "".join(f'<div class="views-row"><a href="/sites/default/files/x{first + i}.pdf">x</a></div>'
                     for i in range(n_rows))
